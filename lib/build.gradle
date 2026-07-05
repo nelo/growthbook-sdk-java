@@ -29,7 +29,12 @@ sourceCompatibility = JavaVersion.VERSION_1_8
 targetCompatibility = JavaVersion.VERSION_1_8
 
 group = 'com.github.growthbook'
-version = 'main-SNAPSHOT'
+// Nelo fork: republish upstream's 0.9.91 (SDK code unchanged; we only add build/publish
+// tooling) under a vendor-qualified version so the api service can consume
+// com.github.growthbook:lib:0.9.91-nelo.1 as a binary from GitHub Packages instead of
+// building it from source. The `-nelo.N` suffix keeps our tags distinct from upstream's
+// and lets us re-cut (.2, .3) if we ever rebuild. Overridable with -PpublishVersion=x.y.z.
+version = project.findProperty('publishVersion') ?: '0.9.91-nelo.1'
 
 repositories {
     // Use Maven Central for resolving dependencies.
@@ -68,6 +73,16 @@ publishing {
     publications {
         maven(MavenPublication) {
             from components.java
+        }
+    }
+    repositories {
+        maven {
+            name = "GitHubPackages"
+            url = uri("https://maven.pkg.github.com/nelo/growthbook-sdk-java")
+            credentials {
+                username = System.getenv("GITHUB_ACTOR")
+                password = System.getenv("GITHUB_TOKEN")
+            }
         }
     }
 }

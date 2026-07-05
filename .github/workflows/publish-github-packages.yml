@@ -1,0 +1,29 @@
+name: Publish to GitHub Packages
+
+# Manually triggered release of the GrowthBook SDK artifact to our GitHub
+# Packages Maven registry.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Maven version to publish"
+        required: true
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Use exact JDK versions pinned with nix
+      - uses: DeterminateSystems/nix-installer-action@main
+
+      - name: Publish ${{ inputs.version }} to GitHub Packages
+        run: nix develop --command bash -c './gradlew :lib:publish -PpublishVersion="${{ inputs.version }}" --console=plain --stacktrace'
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
