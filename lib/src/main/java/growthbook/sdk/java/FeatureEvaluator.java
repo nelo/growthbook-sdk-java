@@ -11,6 +11,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.HashSet;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * <b>INTERNAL</b>: Implementation of feature evaluation.
@@ -21,6 +23,63 @@ import java.util.Map;
 class FeatureEvaluator implements IFeatureEvaluator {
 
     private final GrowthBookJsonUtils jsonUtils = GrowthBookJsonUtils.getInstance();
+
+    /**
+     * Deserialized feature definitions, shared across evaluators.
+     *
+     * <p>Deserializing a feature definition is the dominant cost of evaluation — profiling a caller
+     * that evaluates ~50 features per request found 44% of process CPU in {@code evaluateFeature},
+     * three quarters of it inside {@code Gson.fromJson} — and the result depends only on the feature
+     * JSON, never on the context or attributes. Callers that build a GrowthBook instance per
+     * evaluation (a common pattern, since the context carries per-request attributes) otherwise
+     * re-parse the same definitions on every call.
+     *
+     * <p>The cache is static because a {@link FeatureEvaluator} is created per {@link GrowthBook},
+     * so a per-instance cache would never be reused by those callers. It is keyed by feature name
+     * and scoped to one features document, identified by reference: when the SDK is handed a
+     * different features object — a refresh from the API, or a call to
+     * {@link GBContext#setFeatures} — the whole map is replaced rather than invalidated entry by
+     * entry. Reference identity is deliberate; {@code JsonObject.equals} would walk the entire tree
+     * and cost as much as the parse it is meant to avoid.
+     *
+     * <p>Entries are safe to share: {@link Feature} exposes only final fields and nothing in
+     * evaluation mutates a feature or its rules.
+     */
+    private static final AtomicReference<ParsedFeatures> PARSED_FEATURES = new AtomicReference<>();
+
+    private static final class ParsedFeatures {
+        private final JsonObject source;
+        private final ConcurrentHashMap<String, Feature<?>> byKey = new ConcurrentHashMap<>();
+
+        private ParsedFeatures(JsonObject source) {
+            this.source = source;
+        }
+    }
+
+    /**
+     * Returns the deserialized definition for {@code key}, parsing it only the first time it is seen
+     * for this features document.
+     */
+    @SuppressWarnings("unchecked")
+    private <ValueType> Feature<ValueType> parseFeature(
+            JsonObject featuresJson,
+            String key,
+            JsonElement featureJson
+    ) {
+        ParsedFeatures parsed = PARSED_FEATURES.get();
+        if (parsed == null || parsed.source != featuresJson) {
+            parsed = new ParsedFeatures(featuresJson);
+            PARSED_FEATURES.set(parsed);
+        }
+
+        // computeIfAbsent stores nothing when the mapper returns null, so an unparseable definition
+        // falls through to the caller's existing null handling instead of being memoized.
+        return (Feature<ValueType>) parsed.byKey.computeIfAbsent(
+                key,
+                unused -> jsonUtils.gson.fromJson(featureJson, Feature.class)
+        );
+    }
+
     private final ConditionEvaluator conditionEvaluator = new ConditionEvaluator();
     private final ExperimentEvaluator experimentEvaluator = new ExperimentEvaluator();
     private final FeatureEvalContext featureEvalContext = new FeatureEvalContext(null, new HashSet<>());
@@ -112,7 +171,7 @@ class FeatureEvaluator implements IFeatureEvaluator {
                 return defaultValueFeature;
             }
 
-            Feature<ValueType> feature = jsonUtils.gson.fromJson(featureJson, Feature.class);
+            Feature<ValueType> feature = parseFeature(featuresJson, key, featureJson);
             if (feature == null) {
                 // When key exists but there is no value, should be default value with null value
                 if (featureUsageCallback != null) {
