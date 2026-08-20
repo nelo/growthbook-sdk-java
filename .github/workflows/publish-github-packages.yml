@@ -1,0 +1,50 @@
+name: Publish to GitHub Packages
+
+# Manually triggered release of the GrowthBook SDK artifact to our GitHub
+# Packages Maven registry.
+on:
+  workflow_dispatch:
+    inputs:
+      neloBuild:
+        description: 'Nelo re-cut number; version becomes <upstream version>-nelo.<N>'
+        required: true
+        default: '1'
+      version:
+        description: 'Optional full version override; leave blank to derive from the tag'
+        required: false
+        default: ''
+      modules:
+        description: 'Gradle publish tasks to run'
+        required: true
+        default: ':lib:publish'
+        type: choice
+        options:
+          - ':lib:publish'
+          - 'publish'
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Use exact JDK versions pinned with nix
+      - uses: DeterminateSystems/nix-installer-action@main
+
+      # The version normally derives from the checked-out tag's gradle.properties plus the
+      # -nelo.<N> suffix the root build.gradle appends, so it always matches the code being
+      # built. `version` is upstream's own project property, so the optional override needs
+      # no patched file; the overlay vendor-qualifies it either way.
+      - name: Publish to GitHub Packages
+        run: |
+          nix develop --command bash -c './gradlew ${{ inputs.modules }} \
+            -PneloBuild="${{ inputs.neloBuild }}" \
+            ${{ inputs.version != '' && format('-Pversion="{0}"', inputs.version) || '' }} \
+            --console=plain --stacktrace'
+        env:
+          GITHUB_ACTOR: ${{ github.actor }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
