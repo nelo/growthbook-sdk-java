@@ -1,0 +1,48 @@
+/*
+ * Nelo fork overlay.
+ *
+ * Upstream has no root build script, so everything fork-specific lives here and every
+ * upstream file — lib/build.gradle, gradle.properties, the cache adapter modules — stays
+ * byte-identical. That keeps syncing with upstream a fast-forward instead of a merge.
+ *
+ * Upstream already declares a `GitHubPackages` publishing repository (and reads
+ * GITHUB_ACTOR / GITHUB_TOKEN from the environment); it just points at its own registry.
+ * We only redirect the URL to ours.
+ *
+ * WHY THIS FORK EXISTS: upstream does not publish com.github.growthbook:lib to Maven
+ * Central, and JitPack 403s in CI. So we rebuild upstream's tagged release unchanged and
+ * republish it to our own GitHub Packages registry, letting api-v2 consume it as a binary
+ * instead of building the SDK from source. No SDK behaviour is forked -- if upstream ever
+ * ships to Maven Central, this repo can be retired.
+ */
+
+// Every artifact we publish is vendor-qualified as <upstream version>-nelo.<N>, so a Nelo
+// rebuild can never be mistaken for -- or collide with -- a genuine upstream release, and
+// we can re-cut the same upstream version (.2, .3) if a build needs redoing. The base
+// version tracks upstream's gradle.properties, so it cannot go stale on the next sync.
+// Re-cut with -PneloBuild=2; an explicit -Pversion=x.y.z-nelo.N is passed through as-is.
+def neloBuild = findProperty('neloBuild') ?: '1'
+
+gradle.beforeProject { p ->
+    def v = p.version.toString()
+    if (v != 'unspecified' && !v.contains('-nelo.')) {
+        p.version = "${v}-nelo.${neloBuild}"
+    }
+}
+
+subprojects {
+    // Upstream's gradle.properties sets `group=com.github.growthbook ` with a trailing
+    // space. lib/build.gradle reassigns the group so it escapes, but the cache adapter
+    // modules inherit it and Gradle rejects the publication outright:
+    //   "groupId (com.github.growthbook ) is not a valid Maven identifier".
+    // Trim it here so `./gradlew publish` works for every module.
+    group = group.toString().trim()
+
+    plugins.withId('maven-publish') {
+        publishing.repositories.withType(MavenArtifactRepository).all { repo ->
+            if (repo.name == 'GitHubPackages') {
+                repo.url = uri('https://maven.pkg.github.com/nelo/growthbook-sdk-java')
+            }
+        }
+    }
+}
